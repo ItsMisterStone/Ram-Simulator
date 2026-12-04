@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_alloc_ctrl;
+module alloc_ctrl_tb;
 
     localparam ALLOC = 1'b0, FREE = 1'b1;
 
