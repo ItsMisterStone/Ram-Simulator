@@ -4,7 +4,17 @@ from ramsim.core.memory import Block, Memory
 
 
 class Allocator(ABC):
+    """Base class for memory allocation strategies.
+
+    Subclass this to implement custom or hybrid algorithms (e.g., switching
+    strategies after N operations) and register them in `ALLOCATORS`.
+    """
+
     name: str = ""
+    description: str = ""
+
+    def reset(self) -> None:
+        """Reset any internal state before a new simulation run."""
 
     @abstractmethod
     def choose(self, mem: Memory, size: int) -> Block | None:
@@ -20,6 +30,7 @@ class Allocator(ABC):
 
 class FirstFit(Allocator):
     name = "First Fit"
+    description = "Scans from address 0 and picks the first free block that fits."
 
     def choose(self, mem, size):
         for b in mem.free_blocks():          # lowest address first
@@ -30,6 +41,7 @@ class FirstFit(Allocator):
 
 class BestFit(Allocator):
     name = "Best Fit"
+    description = "Checks all free blocks and picks the smallest one that fits."
 
     def choose(self, mem, size):
         fits = [b for b in mem.free_blocks() if b.size >= size]
@@ -39,6 +51,7 @@ class BestFit(Allocator):
 
 class WorstFit(Allocator):
     name = "Worst Fit"
+    description = "Checks all free blocks and picks the largest one available."
 
     def choose(self, mem, size):
         fits = [b for b in mem.free_blocks() if b.size >= size]
@@ -51,3 +64,9 @@ ALLOCATORS: dict[str, Allocator] = {
     "best": BestFit(),
     "worst": WorstFit(),
 }
+
+
+def create_allocator(key: str) -> Allocator:
+    """Return a fresh Allocator instance for the given strategy key."""
+    proto = ALLOCATORS[key]
+    return type(proto)()

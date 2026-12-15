@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import time
 
 from ramsim.config import TOTAL_MEMORY
 from ramsim.core.allocators import Allocator
@@ -9,7 +10,7 @@ from ramsim.core.defrag import DefragResult, compact
 
 @dataclass(frozen=True)
 class LogEntry:
-    op: str                  # "ALLOC" or "FREE"
+    op: str                  # "ALLOC", "FREE", or "DEFRAG"
     pid: str
     size: int
     start: int | None        # ALLOC: start address (None = failed); FREE: address released
@@ -31,9 +32,13 @@ class Simulator:
 
     def reset(self) -> None:
         self.mem = Memory(self.total_size)
+        self.allocator.reset()
         self.log: list[LogEntry] = []
         self.requests = 0
         self.failures = 0
+        self.defrag_count = 0
+        self.units_moved = 0
+        self.elapsed_ns = 0
 
     # ---- operations ----
     def alloc(self, pid: str, size: int) -> Block | None:
@@ -44,7 +49,9 @@ class Simulator:
         if self.is_running(pid):
             raise ValueError(f"pid {pid} is already running")
         self.requests += 1
+        t0 = time.perf_counter_ns()
         block = self.allocator.allocate(self.mem, pid, size)
+        self.elapsed_ns += time.perf_counter_ns() - t0
         if block is None:
             self.failures += 1
         self.log.append(LogEntry("ALLOC", pid, size, None if block is None else block.start))
@@ -52,12 +59,18 @@ class Simulator:
 
     def free(self, pid: str) -> None:
         """Terminate a process. Raises KeyError if it isn't running."""
+        t0 = time.perf_counter_ns()
         start, size = self.mem.free(pid)
+        self.elapsed_ns += time.perf_counter_ns() - t0
         self.log.append(LogEntry("FREE", pid, size, start))
 
     def defrag(self) -> DefragResult:
         """Compact memory. Logged as DEFRAG with the number of units moved."""
+        t0 = time.perf_counter_ns()
         result = compact(self.mem)
+        self.elapsed_ns += time.perf_counter_ns() - t0
+        self.defrag_count += 1
+        self.units_moved += result.units_moved
         self.log.append(LogEntry("DEFRAG", "-", result.units_moved, None))
         return result
 
@@ -93,3 +106,8 @@ class Simulator:
     def success_rate(self) -> float:
         """Percent of allocation requests that succeeded (0.0 if none were made)."""
         return self.successes / self.requests * 100 if self.requests else 0.0
+
+    @property
+    def elapsed_ms(self) -> float:
+        """Total time spent in allocator, free, and defrag operations (milliseconds)."""
+        return self.elapsed_ns / 1_000_000
