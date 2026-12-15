@@ -17,34 +17,27 @@ def bar_segments(snapshot, total, width):
     return segments
 
 
-def table_rows(snapshot):
+def table_rows(snapshot, active_processes=None):
     """Rows for the block table: (start, size, owner)."""
+    rows = []
+    for start, size, pid in snapshot:
+        if pid is None:
+            owner = "Free"
+        elif active_processes and pid in active_processes:
+            rem = active_processes[pid]
+            unit = "tick" if rem == 1 else "ticks"
+            owner = f"{pid} ({rem} {unit} left)"
+        else:
+            owner = str(pid)
+        rows.append((start, size, owner))
+    return rows
+
+
+def failed_rows(failed_processes):
+    """Rows for the failed processes table: (tick, pid, size, lifetime, reason)."""
     return [
-        (start, size, "Free" if pid is None else str(pid))
-        for start, size, pid in snapshot
-    ]
-
-
-def format_stats(stats):
-    """Label/value text pairs for the stats panel, in display order."""
-    return [
-        ("Total memory", str(stats.total)),
-        ("Used", str(stats.used)),
-        ("Free", str(stats.free)),
-        ("Largest free block", str(stats.largest_free)),
-        ("Free blocks", str(stats.free_block_count)),
-        ("Fragmentation", f"{stats.fragmentation_pct:.1f}%"),
-        ("Utilization", f"{stats.utilization_pct:.1f}%"),
-    ]
-
-
-def format_counters(requests, failures):
-    """Request counters for the stats panel."""
-    rate = 100.0 if requests == 0 else 100.0 * (requests - failures) / requests
-    return [
-        ("Requests", str(requests)),
-        ("Failures", str(failures)),
-        ("Success rate", f"{rate:.1f}%"),
+        (f.tick, f.pid, f.size, f"{f.lifetime} ticks", f.reason)
+        for f in failed_processes
     ]
 
 
@@ -52,24 +45,28 @@ def comparison_row(result):
     """Format a RunResult into a tuple for the comparison Treeview."""
     return (
         result.strategy,
-        f"{result.success_rate:.1f}%",
+        str(result.requests),
+        str(result.completed),
+        str(result.active),
         str(result.failures),
+        str(result.recovered),
+        f"{result.success_rate:.1f}%",
         f"{result.avg_utilization:.1f}%",
         f"{result.avg_fragmentation:.1f}%",
-        f"{result.max_fragmentation:.1f}%",
         str(result.defrags),
-        str(result.units_moved),
-        f"{result.elapsed_ms:.2f}",
+        f"{result.avg_alloc_us:.2f}",
     )
 
 
-def format_live_header(sim):
+def format_live_header(runner):
     """Short one-line live summary shown next to each algorithm's memory bar."""
+    sim = runner.sim
     st = sim.stats()
     return (
         f"Used: {st.used}/{st.total} ({st.utilization_pct:.1f}%)  |  "
         f"Frag: {st.fragmentation_pct:.1f}%  |  "
-        f"Success: {sim.success_rate:.1f}% ({sim.failures} failed)  |  "
-        f"Defrags: {sim.defrag_count}  |  "
-        f"Time: {sim.elapsed_ms:.2f} ms"
+        f"Active: {len(runner.active_processes)}  Done: {runner.completed}  "
+        f"Fail: {sim.failures}  |  "
+        f"Success: {sim.success_rate:.1f}%  |  "
+        f"Avg Alloc: {sim.avg_alloc_us:.2f} µs"
     )

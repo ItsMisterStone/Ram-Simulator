@@ -1,17 +1,54 @@
+from dataclasses import dataclass
 import random
+
+
+@dataclass(frozen=True)
+class ProcessSpec:
+    """A process arrival in a tick-based lifecycle workload."""
+
+    tick: int
+    pid: str
+    size: int
+    lifetime: int
+
+
+def generate_process_workload(
+    seed: int,
+    num_ticks: int = 300,
+    max_size: int = 120,
+    arrival_prob: float = 0.65,
+    min_lifetime: int = 5,
+    max_lifetime: int = 25,
+) -> list[list[ProcessSpec]]:
+    """Generate per-tick process arrivals with deterministic lifetimes.
+
+    Returns a list of length `num_ticks`, where each element is the list of
+    `ProcessSpec` arrivals at that tick (0 or 1 arrival per tick).
+    """
+    if min_lifetime <= 0 or max_lifetime < min_lifetime:
+        raise ValueError("Invalid lifetime range")
+
+    rng = random.Random(seed)
+    schedule: list[list[ProcessSpec]] = []
+    next_id = 1
+    for tick in range(1, num_ticks + 1):
+        if rng.random() < arrival_prob:
+            pid = f"P{next_id}"
+            next_id += 1
+            size = rng.randint(1, max_size)
+            lifetime = rng.randint(min_lifetime, max_lifetime)
+            schedule.append([ProcessSpec(tick, pid, size, lifetime)])
+        else:
+            schedule.append([])
+    return schedule
 
 
 def generate_workload(seed: int, num_ops: int = 300, max_size: int = 100,
                       alloc_prob: float = 0.6, defrag_every: int = 0) -> list[tuple]:
-    """Random sequence of ("ALLOC", pid, size) / ("FREE", pid) operations.
-
-    Same seed -> same sequence. A FREE only targets a process that was requested
-    earlier and not yet freed (its ALLOC may have failed; Simulator.run_ops skips it).
-    defrag_every > 0 inserts a ("DEFRAG",) after every that many operations.
-    """
+    """Legacy flat operation generator kept for vector compatibility."""
     rng = random.Random(seed)
     ops: list[tuple] = []
-    pending: list[str] = []           # requested but not yet freed
+    pending: list[str] = []
     next_id = 1
     for i in range(1, num_ops + 1):
         if pending and rng.random() >= alloc_prob:

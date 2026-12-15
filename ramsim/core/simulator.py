@@ -39,20 +39,26 @@ class Simulator:
         self.defrag_count = 0
         self.units_moved = 0
         self.elapsed_ns = 0
+        self.alloc_ns = 0
+        self.alloc_attempts = 0
 
     # ---- operations ----
-    def alloc(self, pid: str, size: int) -> Block | None:
+    def alloc(self, pid: str, size: int, *, count_request: bool = True) -> Block | None:
         """Request memory. Returns the block, or None if no free block fits.
         Bad input (size <= 0, pid already running) raises ValueError and is not counted."""
         if size <= 0:
             raise ValueError("size must be positive")
         if self.is_running(pid):
             raise ValueError(f"pid {pid} is already running")
-        self.requests += 1
+        if count_request:
+            self.requests += 1
+        self.alloc_attempts += 1
         t0 = time.perf_counter_ns()
         block = self.allocator.allocate(self.mem, pid, size)
-        self.elapsed_ns += time.perf_counter_ns() - t0
-        if block is None:
+        dt = time.perf_counter_ns() - t0
+        self.alloc_ns += dt
+        self.elapsed_ns += dt
+        if block is None and count_request:
             self.failures += 1
         self.log.append(LogEntry("ALLOC", pid, size, None if block is None else block.start))
         return block
@@ -111,3 +117,10 @@ class Simulator:
     def elapsed_ms(self) -> float:
         """Total time spent in allocator, free, and defrag operations (milliseconds)."""
         return self.elapsed_ns / 1_000_000
+
+    @property
+    def avg_alloc_us(self) -> float:
+        """Average time per allocation attempt (microseconds)."""
+        if self.alloc_attempts == 0:
+            return 0.0
+        return (self.alloc_ns / self.alloc_attempts) / 1_000.0
