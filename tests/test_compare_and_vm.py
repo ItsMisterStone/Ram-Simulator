@@ -75,14 +75,14 @@ def test_compare_strategies_and_defrag_policies():
         schedule, total_size=512, policy=DefragPolicy("on_fail")
     )
 
-    assert len(res_off) == 5
+    assert len(res_off) == 6
     assert all(r.defrags == 0 for r in res_off)
     assert all(r.defrags > 0 for r in res_every)
     assert all(r.completed + r.active + r.failures == r.requests for r in res_off)
     assert all(r.completed + r.active + r.failures == r.requests for r in res_rec)
 
     table = format_table(res_off)
-    for name in ("First Fit", "Best Fit", "Worst Fit", "Next Fit", "Buddy System"):
+    for name in ("First Fit", "Best Fit", "Worst Fit", "Next Fit", "Buddy System", "Hybrid Fit"):
         assert name in table
 
     summary = summarize_comparison(res_every)

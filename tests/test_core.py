@@ -4,6 +4,7 @@ from ramsim.core.allocators import (
     BestFit,
     BuddyAllocator,
     FirstFit,
+    HybridFitAllocator,
     NextFit,
     WorstFit,
     create_allocator,
@@ -124,3 +125,61 @@ def test_buddy_system_split_coalesce_and_defrag():
     sim.free("P3")
     sim.free("P4")
     assert sim.mem.snapshot() == [(0, 128, None)]
+
+
+def test_hybrid_fit_partition_exact_fallback_gp_free_and_defrag():
+    # 30-unit memory with dedicated 1..5 (sum=15) and GP=15 (>= 25% of 30 = 8)
+    alloc = HybridFitAllocator(min_block=1, max_block=5, increment=1, gp_strategy="first")
+    sim = Simulator(alloc, 30)
+    assert alloc._dedicated_end == 15
+    assert sim.mem.snapshot() == [
+        (0, 1, None),
+        (1, 2, None),
+        (3, 3, None),
+        (6, 4, None),
+        (10, 5, None),
+        (15, 15, None),
+    ]
+
+    # Step 1: Exact Fit in dedicated
+    b1 = sim.alloc("P1", 3)
+    assert (b1.start, b1.size) == (3, 3)
+
+    # Step 2: Dedicated Best-Fit fallback (size 3 again -> smallest free dedicated >= 3 is size 4)
+    b2 = sim.alloc("P2", 3)
+    assert (b2.start, b2.size) == (6, 4)  # not split!
+
+    # Step 3: GP allocation (size 6 -> no dedicated >= 6, goes to GP @ 15)
+    b3 = sim.alloc("P3", 6)
+    b4 = sim.alloc("P4", 6)
+    assert (b3.start, b3.size) == (15, 6)
+    assert (b4.start, b4.size) == (21, 6)
+
+    # Deallocating P3 leaves hole in GP [15..21), while dedicated blocks remain untouched
+    sim.free("P3")
+    res = sim.defrag()
+    # Defrag compacts only GP: P4 slides from 21 to 15, P1 & P2 stay at 3 and 6
+    assert res.units_moved == 6
+    assert sim.mem.find("P1").start == 3
+    assert sim.mem.find("P2").start == 6
+    assert sim.mem.find("P4").start == 15
+
+    # Dedicated blocks never merge on free
+    sim.free("P1")
+    sim.free("P2")
+    assert sim.mem.snapshot()[:5] == [
+        (0, 1, None),
+        (1, 2, None),
+        (3, 3, None),
+        (6, 4, None),
+        (10, 5, None),
+    ]
+
+
+def test_hybrid_fit_enforces_25_percent_gp_reserve():
+    # 100-unit memory -> at least 25 units reserved for GP (max 75 for dedicated)
+    alloc = HybridFitAllocator(min_block=10, max_block=100, increment=10)
+    sim = Simulator(alloc, 100)
+    # 10 + 20 + 30 = 60 <= 75 (adding 40 would be 100 > 75), so GP = 40 >= 25
+    assert alloc._dedicated_end == 60
+    assert 100 - alloc._dedicated_end >= 25

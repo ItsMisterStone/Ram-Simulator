@@ -60,6 +60,9 @@ ALGORITHMS
   around), spreading allocations more evenly across memory.
 • Buddy System: Rounds requests up to powers of 2 and splits/coalesces aligned "buddy"
   blocks. Fast coalescing, with internal fragmentation inside rounded-up blocks.
+• Hybrid Fit (Perfect & Quick): Splits RAM into a Dedicated Region (blocks from min to max
+  process size, keeping >=25% RAM as General-Purpose reserve) and a General-Purpose Region.
+  Tries Exact Fit -> Best Fit in Dedicated -> configurable First/Best/Worst Fit in GP.
 
 KEY METRICS
 • Arrivals / Done / Active / Failed / Recovered: Tracks the full process lifecycle from
@@ -122,6 +125,7 @@ class MemoryMonitor(ttk.Frame):
 
         self.defrag_mode_var = tk.StringVar(value="Off (no defrag)")
         self.defrag_param_var = tk.StringVar(value="50")
+        self.hybrid_gp_var = tk.StringVar(value="First Fit")
         self.speed_var = tk.StringVar(value="Medium")
         self.inspect_algo_var = tk.StringVar(value=ALLOCATORS["first"].name)
 
@@ -351,6 +355,17 @@ class MemoryMonitor(ttk.Frame):
         )
         self.defrag_param_entry.grid(row=2, column=1, sticky="w", padx=(4, 0), pady=2)
         self._update_defrag_label()
+
+        ttk.Label(f, text="Hybrid GP:").grid(row=3, column=0, sticky="w", pady=2)
+        gp_cb = ttk.Combobox(
+            f,
+            textvariable=self.hybrid_gp_var,
+            values=["First Fit", "Best Fit", "Worst Fit"],
+            state="readonly",
+            width=12,
+        )
+        gp_cb.grid(row=3, column=1, sticky="w", padx=(4, 0), pady=2)
+        gp_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_algo_toggle())
 
     def _build_run_panel(self, parent):
         f = ttk.LabelFrame(parent, text="3. Run Simulation", padding=8)
@@ -727,8 +742,23 @@ class MemoryMonitor(ttk.Frame):
             min_lifetime=min_life,
             max_lifetime=max_life,
         )
+        gp_map = {"First Fit": "first", "Best Fit": "best", "Worst Fit": "worst"}
+        hybrid_kwargs = {
+            "min_block": min_size,
+            "max_block": max_size,
+            "increment": 1,
+            "gp_strategy": gp_map[self.hybrid_gp_var.get()],
+        }
         self.tick_index = 0
-        self.runners = {k: LifecycleRunner(k, mem_size, policy) for k in keys}
+        self.runners = {
+            k: LifecycleRunner(
+                k,
+                mem_size,
+                policy,
+                allocator_kwargs=hybrid_kwargs if k == "hybrid" else None,
+            )
+            for k in keys
+        }
 
         self._rebuild_bar_widgets(keys, mem_size)
         self._refresh_all()
@@ -756,6 +786,10 @@ class MemoryMonitor(ttk.Frame):
             canvas.create_rectangle(x0, 0, x1, BAR_HEIGHT, fill=fill, outline="black")
             if pid is not None and x1 - x0 >= MIN_LABEL_WIDTH:
                 canvas.create_text((x0 + x1) // 2, BAR_HEIGHT // 2, text=str(pid))
+        ded_end = getattr(sim.allocator, "_dedicated_end", 0)
+        if ded_end > 0 and sim.total_size > 0:
+            x_div = ded_end * width // sim.total_size
+            canvas.create_line(x_div, 0, x_div, BAR_HEIGHT, fill="#1f6feb", width=2)
 
     def _refresh_bars(self):
         for key, runner in self.runners.items():

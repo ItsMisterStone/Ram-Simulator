@@ -55,10 +55,13 @@ class LifecycleRunner:
     """Runs a tick-based process lifecycle simulation for one allocator."""
 
     def __init__(self, strategy_key: str, total_size: int = TOTAL_MEMORY,
-                 policy: DefragPolicy | None = None):
+                 policy: DefragPolicy | None = None,
+                 allocator_kwargs: dict | None = None):
         self.key = strategy_key
         self.policy = policy or DefragPolicy()
-        self.sim = Simulator(create_allocator(strategy_key), total_size)
+        self.sim = Simulator(
+            create_allocator(strategy_key, **(allocator_kwargs or {})), total_size
+        )
         self.active_processes: dict[str, int] = {}   # pid -> remaining ticks
         self.failed_processes: list[FailedProcess] = []
         self.completed = 0
@@ -152,8 +155,9 @@ def run_workload(
     schedule: list[list[ProcessSpec]],
     total_size: int = TOTAL_MEMORY,
     policy: DefragPolicy | None = None,
+    allocator_kwargs: dict | None = None,
 ) -> RunResult:
-    runner = LifecycleRunner(strategy, total_size, policy)
+    runner = LifecycleRunner(strategy, total_size, policy, allocator_kwargs)
     for tick_num, arrivals in enumerate(schedule, start=1):
         runner.step_tick(tick_num, arrivals)
     return runner.to_result()
@@ -164,11 +168,21 @@ def compare_strategies(
     total_size: int = TOTAL_MEMORY,
     strategies: tuple[str, ...] | list[str] | None = None,
     policy: DefragPolicy | None = None,
+    hybrid_kwargs: dict | None = None,
 ) -> list[RunResult]:
     """Replay the SAME process arrival schedule under each strategy."""
     if strategies is None:
         strategies = tuple(ALLOCATORS.keys())
-    return [run_workload(s, schedule, total_size, policy) for s in strategies]
+    return [
+        run_workload(
+            s,
+            schedule,
+            total_size,
+            policy,
+            allocator_kwargs=hybrid_kwargs if s == "hybrid" else None,
+        )
+        for s in strategies
+    ]
 
 
 def summarize_comparison(results: list[RunResult]) -> list[str]:
