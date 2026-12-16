@@ -20,8 +20,14 @@ from ramsim.gui.view_model import (
     table_rows,
 )
 
-BAR_HEIGHT = 36
+BAR_HEIGHT = 28
 MIN_LABEL_WIDTH = 24
+
+MIN_MEMORY_SIZE = 64
+MAX_MEMORY_SIZE = 1_048_576
+MAX_TICKS = 9_999
+MAX_LIFETIME = 10_000
+MAX_INPUT_DIGITS = 7
 
 DEFRAG_MODES = {
     "Off (no defrag)": "off",
@@ -50,6 +56,10 @@ ALGORITHMS
 • First Fit: Scans memory from address 0 and picks the first free hole large enough.
 • Best Fit: Checks all free holes and picks the smallest one that fits.
 • Worst Fit: Checks all free holes and picks the largest one available.
+• Next Fit: Like First Fit, but resumes scanning from the last allocated address (wrapping
+  around), spreading allocations more evenly across memory.
+• Buddy System: Rounds requests up to powers of 2 and splits/coalesces aligned "buddy"
+  blocks. Fast coalescing, with internal fragmentation inside rounded-up blocks.
 
 KEY METRICS
 • Arrivals / Done / Active / Failed / Recovered: Tracks the full process lifecycle from
@@ -95,11 +105,16 @@ class MemoryMonitor(ttk.Frame):
         # Configuration variables
         self.mem_size_var = tk.StringVar(value=str(TOTAL_MEMORY))
         self.ticks_var = tk.StringVar(value="300")
+        self.min_size_var = tk.StringVar(value="10")
         self.max_size_var = tk.StringVar(value="120")
         self.arrival_pct_var = tk.StringVar(value="65")
         self.min_life_var = tk.StringVar(value="5")
         self.max_life_var = tk.StringVar(value="25")
         self.seed_var = tk.StringVar(value="1")
+
+        self._vcmd_int = (self.register(self._validate_int_input), "%P")
+        self._vcmd_ticks = (self.register(self._validate_ticks_input), "%P")
+        self._vcmd_pct = (self.register(self._validate_pct_input), "%P")
 
         self.algo_vars: dict[str, tk.BooleanVar] = {
             key: tk.BooleanVar(value=True) for key in ALLOCATORS
@@ -124,31 +139,96 @@ class MemoryMonitor(ttk.Frame):
     # UI Construction
     # ------------------------------------------------------------------
     def _build_ui(self):
-        top = ttk.Frame(self)
+        # Scrollable main container so all sections are reachable at any window size
+        scroll_wrap = ttk.Frame(self)
+        scroll_wrap.pack(fill="both", expand=True)
+
+        self._scroll_canvas = tk.Canvas(scroll_wrap, highlightthickness=0)
+        v_scroll = ttk.Scrollbar(
+            scroll_wrap, orient="vertical", command=self._scroll_canvas.yview
+        )
+        self._scroll_canvas.configure(yscrollcommand=v_scroll.set)
+        self._scroll_canvas.pack(side="left", fill="both", expand=True)
+        v_scroll.pack(side="right", fill="y")
+
+        self.content = ttk.Frame(self._scroll_canvas, padding=4)
+        self._canvas_window = self._scroll_canvas.create_window(
+            (0, 0), window=self.content, anchor="nw"
+        )
+
+        self.content.bind(
+            "<Configure>",
+            lambda _e: self._scroll_canvas.configure(
+                scrollregion=self._scroll_canvas.bbox("all")
+            ),
+        )
+        self._scroll_canvas.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.itemconfigure(
+                self._canvas_window, width=e.width
+            ),
+        )
+        self._scroll_canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+        # Top: Configuration & Run Controls
+        top = ttk.Frame(self.content)
         top.pack(fill="x", pady=(0, 8))
         self._build_config_panel(top)
         self._build_algo_defrag_panel(top)
         self._build_run_panel(top)
 
         self.bars_frame = ttk.LabelFrame(
-            self, text="Live Physical Memory Comparison", padding=8
+            self.content, text="Live Physical Memory Comparison", padding=8
         )
         self.bars_frame.pack(fill="x", pady=(0, 8))
 
         comp_frame = ttk.LabelFrame(
-            self, text="Performance & Process Lifecycle Comparison", padding=8
+            self.content, text="Performance & Process Lifecycle Comparison", padding=8
         )
         comp_frame.pack(fill="x", pady=(0, 8))
         self._build_comparison_panel(comp_frame)
 
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill="both", expand=True)
-        self._build_inspector_tabs(notebook)
+        inspector_frame = ttk.LabelFrame(
+            self.content, text="Detailed Inspector", padding=8
+        )
+        inspector_frame.pack(fill="both", expand=True)
+        self._build_inspector_tabs(inspector_frame)
 
+        # Pinned status bar at the bottom
         status_bar = ttk.Frame(self)
         status_bar.pack(fill="x", pady=(6, 0))
         ttk.Label(status_bar, textvariable=self.status_var).pack(side="left")
         ttk.Label(status_bar, textvariable=self.progress_var).pack(side="right")
+
+    def _validate_int_input(self, proposed: str) -> bool:
+        """Allow empty string while editing, or digits up to MAX_INPUT_DIGITS."""
+        if proposed == "":
+            return True
+        return proposed.isdigit() and len(proposed) <= MAX_INPUT_DIGITS
+
+    def _validate_ticks_input(self, proposed: str) -> bool:
+        """Allow empty string while editing, or up to 4 digits (max 9999)."""
+        if proposed == "":
+            return True
+        return proposed.isdigit() and len(proposed) <= 4
+
+    def _validate_pct_input(self, proposed: str) -> bool:
+        """Allow empty string while editing, or integer percentage 0..100."""
+        if proposed == "":
+            return True
+        return proposed.isdigit() and len(proposed) <= 3 and int(proposed) <= 100
+
+    def _on_mousewheel(self, event):
+        # Only inner inspector widgets with their own scrollbars intercept mousewheel
+        widget = event.widget
+        if widget in (
+            getattr(self, "blocks_table", None),
+            getattr(self, "failed_table", None),
+            getattr(self, "log_list", None),
+            getattr(self, "guide_text", None),
+        ):
+            return
+        self._scroll_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _build_config_panel(self, parent):
         f = ttk.LabelFrame(parent, text="1. Memory & Process Workload", padding=8)
@@ -160,34 +240,76 @@ class MemoryMonitor(ttk.Frame):
             textvariable=self.mem_size_var,
             values=["512", "1024", "2048", "4096"],
             width=7,
+            validate="key",
+            validatecommand=self._vcmd_int,
         ).grid(row=0, column=1, sticky="w", padx=(4, 10))
 
         ttk.Label(f, text="Ticks:").grid(row=0, column=2, sticky="w")
-        ttk.Entry(f, textvariable=self.ticks_var, width=7).grid(
-            row=0, column=3, sticky="w", padx=(4, 0)
-        )
+        ttk.Entry(
+            f,
+            textvariable=self.ticks_var,
+            width=7,
+            validate="key",
+            validatecommand=self._vcmd_ticks,
+        ).grid(row=0, column=3, sticky="w", padx=(4, 0))
 
-        ttk.Label(f, text="Max Size:").grid(row=1, column=0, sticky="w", pady=2)
-        ttk.Entry(f, textvariable=self.max_size_var, width=9).grid(
-            row=1, column=1, sticky="w", padx=(4, 10)
-        )
+        ttk.Label(f, text="Size (min/max):").grid(row=1, column=0, sticky="w", pady=2)
+        size_box = ttk.Frame(f)
+        size_box.grid(row=1, column=1, sticky="w", padx=(4, 10))
+        ttk.Entry(
+            size_box,
+            textvariable=self.min_size_var,
+            width=4,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        ).pack(side="left")
+        ttk.Label(size_box, text="-").pack(side="left", padx=2)
+        ttk.Entry(
+            size_box,
+            textvariable=self.max_size_var,
+            width=4,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        ).pack(side="left")
 
         ttk.Label(f, text="Arrival %:").grid(row=1, column=2, sticky="w")
-        ttk.Entry(f, textvariable=self.arrival_pct_var, width=7).grid(
-            row=1, column=3, sticky="w", padx=(4, 0)
-        )
+        ttk.Entry(
+            f,
+            textvariable=self.arrival_pct_var,
+            width=7,
+            validate="key",
+            validatecommand=self._vcmd_pct,
+        ).grid(row=1, column=3, sticky="w", padx=(4, 0))
 
         ttk.Label(f, text="Lifetime (min/max):").grid(row=2, column=0, sticky="w", pady=2)
         life_box = ttk.Frame(f)
         life_box.grid(row=2, column=1, sticky="w", padx=(4, 10))
-        ttk.Entry(life_box, textvariable=self.min_life_var, width=3).pack(side="left")
+        ttk.Entry(
+            life_box,
+            textvariable=self.min_life_var,
+            width=4,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        ).pack(side="left")
         ttk.Label(life_box, text="-").pack(side="left", padx=2)
-        ttk.Entry(life_box, textvariable=self.max_life_var, width=3).pack(side="left")
+        ttk.Entry(
+            life_box,
+            textvariable=self.max_life_var,
+            width=4,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        ).pack(side="left")
 
         ttk.Label(f, text="Seed:").grid(row=2, column=2, sticky="w")
         seed_box = ttk.Frame(f)
         seed_box.grid(row=2, column=3, sticky="w", padx=(4, 0))
-        ttk.Entry(seed_box, textvariable=self.seed_var, width=5).pack(side="left")
+        ttk.Entry(
+            seed_box,
+            textvariable=self.seed_var,
+            width=5,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        ).pack(side="left")
         ttk.Button(seed_box, text="New", command=self._randomize_seed, width=4).pack(
             side="left", padx=(3, 0)
         )
@@ -196,16 +318,16 @@ class MemoryMonitor(ttk.Frame):
         f = ttk.LabelFrame(parent, text="2. Algorithms & Defragmentation", padding=8)
         f.pack(side="left", fill="y", padx=(0, 8))
 
-        ttk.Label(f, text="Compare:").grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text="Compare:").grid(row=0, column=0, sticky="nw")
         algo_box = ttk.Frame(f)
         algo_box.grid(row=0, column=1, columnspan=2, sticky="w", padx=(4, 0))
-        for key, alloc in ALLOCATORS.items():
+        for i, (key, alloc) in enumerate(ALLOCATORS.items()):
             ttk.Checkbutton(
                 algo_box,
                 text=alloc.name,
                 variable=self.algo_vars[key],
                 command=self._on_algo_toggle,
-            ).pack(side="left", padx=(0, 8))
+            ).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 8))
 
         ttk.Label(f, text="Defrag Policy:").grid(row=1, column=0, sticky="w", pady=(6, 2))
         defrag_cb = ttk.Combobox(
@@ -220,7 +342,13 @@ class MemoryMonitor(ttk.Frame):
 
         self.defrag_param_label = ttk.Label(f, text="Parameter:")
         self.defrag_param_label.grid(row=2, column=0, sticky="w", pady=2)
-        self.defrag_param_entry = ttk.Entry(f, textvariable=self.defrag_param_var, width=8)
+        self.defrag_param_entry = ttk.Entry(
+            f,
+            textvariable=self.defrag_param_var,
+            width=8,
+            validate="key",
+            validatecommand=self._vcmd_int,
+        )
         self.defrag_param_entry.grid(row=2, column=1, sticky="w", padx=(4, 0), pady=2)
         self._update_defrag_label()
 
@@ -290,7 +418,7 @@ class MemoryMonitor(ttk.Frame):
             "avg_alloc": ("Avg Alloc (µs)", 95, "e"),
         }
         self.comp_table = ttk.Treeview(
-            parent, columns=cols, show="headings", height=3
+            parent, columns=cols, show="headings", height=5
         )
         for col, (title, width, anchor) in headers.items():
             self.comp_table.heading(col, text=title)
@@ -305,10 +433,39 @@ class MemoryMonitor(ttk.Frame):
         )
         self.summary_label.pack(fill="x", anchor="w")
 
-    def _build_inspector_tabs(self, notebook):
+    def _build_inspector_tabs(self, parent):
+        # Distinct, clearly separated tab buttons
+        btn_bar = ttk.Frame(parent)
+        btn_bar.pack(fill="x", pady=(0, 8))
+
+        self._tab_buttons: dict[str, tk.Button] = {}
+        self._tab_frames: dict[str, ttk.Frame] = {}
+        self._tab_container = ttk.Frame(parent)
+        self._tab_container.pack(fill="both", expand=True)
+
+        tab_names = [
+            "Memory Blocks",
+            "Failed Processes",
+            "Event Log",
+            "How It Works (Guide)",
+        ]
+        for name in tab_names:
+            btn = tk.Button(
+                btn_bar,
+                text=name,
+                padx=12,
+                pady=4,
+                bd=1,
+                command=lambda n=name: self._select_tab(n),
+            )
+            btn.pack(side="left", padx=(0, 6))
+            self._tab_buttons[name] = btn
+
+            frame = ttk.Frame(self._tab_container)
+            self._tab_frames[name] = frame
+
         # Tab 1: Memory Blocks (with remaining lifetime)
-        blocks_tab = ttk.Frame(notebook, padding=6)
-        notebook.add(blocks_tab, text="Memory Blocks")
+        blocks_tab = self._tab_frames["Memory Blocks"]
 
         top_bar = ttk.Frame(blocks_tab)
         top_bar.pack(fill="x", pady=(0, 4))
@@ -322,7 +479,7 @@ class MemoryMonitor(ttk.Frame):
         table_wrap = ttk.Frame(blocks_tab)
         table_wrap.pack(fill="both", expand=True)
         self.blocks_table = ttk.Treeview(
-            table_wrap, columns=("start", "size", "owner"), show="headings", height=6
+            table_wrap, columns=("start", "size", "owner"), show="headings", height=7
         )
         for col, title in (("start", "Start"), ("size", "Size"), ("owner", "Owner / Remaining")):
             self.blocks_table.heading(col, text=title)
@@ -334,8 +491,7 @@ class MemoryMonitor(ttk.Frame):
         bscroll.pack(side="right", fill="y")
 
         # Tab 2: Failed Processes
-        failed_tab = ttk.Frame(notebook, padding=6)
-        notebook.add(failed_tab, text="Failed Processes")
+        failed_tab = self._tab_frames["Failed Processes"]
 
         f_top = ttk.Frame(failed_tab)
         f_top.pack(fill="x", pady=(0, 4))
@@ -352,7 +508,7 @@ class MemoryMonitor(ttk.Frame):
             f_wrap,
             columns=("tick", "pid", "size", "lifetime", "reason"),
             show="headings",
-            height=6,
+            height=7,
         )
         for col, title, w, anc in (
             ("tick", "Tick", 70, "e"),
@@ -369,8 +525,7 @@ class MemoryMonitor(ttk.Frame):
         fscroll.pack(side="right", fill="y")
 
         # Tab 3: Event Log
-        log_tab = ttk.Frame(notebook, padding=6)
-        notebook.add(log_tab, text="Event Log")
+        log_tab = self._tab_frames["Event Log"]
 
         log_top = ttk.Frame(log_tab)
         log_top.pack(fill="x", pady=(0, 4))
@@ -383,22 +538,40 @@ class MemoryMonitor(ttk.Frame):
 
         log_wrap = ttk.Frame(log_tab)
         log_wrap.pack(fill="both", expand=True)
-        self.log_list = tk.Listbox(log_wrap, height=6)
+        self.log_list = tk.Listbox(log_wrap, height=7)
         lscroll = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_list.yview)
         self.log_list.configure(yscrollcommand=lscroll.set)
         self.log_list.pack(side="left", fill="both", expand=True)
         lscroll.pack(side="right", fill="y")
 
         # Tab 4: Guide
-        guide_tab = ttk.Frame(notebook, padding=8)
-        notebook.add(guide_tab, text="How It Works (Guide)")
-        guide_text = tk.Text(guide_tab, wrap="word", height=8, relief="flat")
-        guide_text.insert("1.0", GUIDE_TEXT)
-        guide_text.configure(state="disabled")
-        gscroll = ttk.Scrollbar(guide_tab, orient="vertical", command=guide_text.yview)
-        guide_text.configure(yscrollcommand=gscroll.set)
-        guide_text.pack(side="left", fill="both", expand=True)
+        guide_tab = self._tab_frames["How It Works (Guide)"]
+        self.guide_text = tk.Text(guide_tab, wrap="word", height=9, relief="flat")
+        self.guide_text.insert("1.0", GUIDE_TEXT)
+        self.guide_text.configure(state="disabled")
+        gscroll = ttk.Scrollbar(guide_tab, orient="vertical", command=self.guide_text.yview)
+        self.guide_text.configure(yscrollcommand=gscroll.set)
+        self.guide_text.pack(side="left", fill="both", expand=True)
         gscroll.pack(side="right", fill="y")
+
+        self._select_tab("Memory Blocks")
+
+    def _select_tab(self, active_name: str):
+        for name, frame in self._tab_frames.items():
+            if name == active_name:
+                frame.pack(fill="both", expand=True)
+                self._tab_buttons[name].configure(
+                    relief="sunken",
+                    bg="#d9e4f1",
+                    font=("TkDefaultFont", 9, "bold"),
+                )
+            else:
+                frame.pack_forget()
+                self._tab_buttons[name].configure(
+                    relief="raised",
+                    bg="#f0f0f0",
+                    font=("TkDefaultFont", 9, "normal"),
+                )
 
     # ------------------------------------------------------------------
     # Configuration & State Helpers
@@ -410,39 +583,52 @@ class MemoryMonitor(ttk.Frame):
         try:
             mem_size = int(self.mem_size_var.get())
             num_ticks = int(self.ticks_var.get())
+            min_size = int(self.min_size_var.get())
             max_size = int(self.max_size_var.get())
-            arrival_pct = float(self.arrival_pct_var.get())
+            arrival_pct = int(self.arrival_pct_var.get())
             min_life = int(self.min_life_var.get())
             max_life = int(self.max_life_var.get())
             seed = int(self.seed_var.get())
-            defrag_param = float(self.defrag_param_var.get())
+            defrag_param = int(self.defrag_param_var.get())
         except ValueError as err:
-            raise ValueError("All numeric fields must contain valid numbers.") from err
+            raise ValueError("All numeric fields must contain valid whole numbers.") from err
 
-        if mem_size <= 0:
-            raise ValueError("Memory Size must be positive.")
-        if num_ticks <= 0:
-            raise ValueError("Ticks must be positive.")
-        if max_size <= 0 or max_size > mem_size:
-            raise ValueError("Max Size must be between 1 and Memory Size.")
+        if not (MIN_MEMORY_SIZE <= mem_size <= MAX_MEMORY_SIZE):
+            raise ValueError(
+                f"Memory Size must be between {MIN_MEMORY_SIZE} and {MAX_MEMORY_SIZE}."
+            )
+        if not (1 <= num_ticks <= MAX_TICKS):
+            raise ValueError(f"Ticks must be between 1 and {MAX_TICKS}.")
+        if min_size <= 0 or max_size < min_size or max_size > mem_size:
+            raise ValueError(
+                f"Process Size must satisfy 1 <= min <= max <= Memory Size ({mem_size})."
+            )
         if not (5 <= arrival_pct <= 100):
-            raise ValueError("Arrival % should be between 5 and 100.")
-        if min_life <= 0 or max_life < min_life:
-            raise ValueError("Lifetime min must be > 0 and max >= min.")
+            raise ValueError("Arrival % must be between 5 and 100.")
+        if min_life <= 0 or max_life < min_life or max_life > MAX_LIFETIME:
+            raise ValueError(
+                f"Lifetime must satisfy 1 <= min <= max <= {MAX_LIFETIME}."
+            )
 
         keys = self._selected_keys()
         if not keys:
             raise ValueError("Select at least one algorithm to compare.")
 
         mode = DEFRAG_MODES[self.defrag_mode_var.get()]
+        if mode == "every_n" and not (1 <= defrag_param <= MAX_TICKS):
+            raise ValueError(f"Defrag interval must be between 1 and {MAX_TICKS}.")
+        if mode == "threshold" and not (1 <= defrag_param <= 99):
+            raise ValueError("Defrag threshold % must be between 1 and 99.")
+
         policy = DefragPolicy(
             mode=mode,
-            interval=max(1, int(defrag_param)),
-            threshold=max(1.0, min(99.0, defrag_param)),
+            interval=max(1, min(MAX_TICKS, defrag_param)),
+            threshold=float(max(1, min(99, defrag_param))),
         )
         return (
             mem_size,
             num_ticks,
+            min_size,
             max_size,
             arrival_pct / 100.0,
             min_life,
@@ -519,6 +705,7 @@ class MemoryMonitor(ttk.Frame):
             (
                 mem_size,
                 num_ticks,
+                min_size,
                 max_size,
                 arrival_prob,
                 min_life,
@@ -534,6 +721,7 @@ class MemoryMonitor(ttk.Frame):
         self.schedule = generate_process_workload(
             seed=seed,
             num_ticks=num_ticks,
+            min_size=min_size,
             max_size=max_size,
             arrival_prob=arrival_prob,
             min_lifetime=min_life,
@@ -579,6 +767,7 @@ class MemoryMonitor(ttk.Frame):
     def _refresh_comparison(self):
         self.comp_table.delete(*self.comp_table.get_children())
         results = [r.to_result() for r in self.runners.values()]
+        self.comp_table.configure(height=max(1, len(results)))
         for res in results:
             self.comp_table.insert("", "end", values=comparison_row(res))
         if self.tick_index > 0:
@@ -713,8 +902,8 @@ class MemoryMonitor(ttk.Frame):
 def main():
     root = tk.Tk()
     root.title("RAM Allocation & Process Lifecycle Simulator")
-    root.geometry("1080x800")
-    root.minsize(920, 680)
+    root.geometry("1080x860")
+    root.minsize(920, 720)
     MemoryMonitor(root).pack(fill="both", expand=True)
     root.mainloop()
 

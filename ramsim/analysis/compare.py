@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from ramsim.analysis.workload import ProcessSpec, generate_process_workload
 from ramsim.config import TOTAL_MEMORY
-from ramsim.core.allocators import create_allocator
+from ramsim.core.allocators import ALLOCATORS, create_allocator
 from ramsim.core.simulator import Simulator
 
 
@@ -162,10 +162,12 @@ def run_workload(
 def compare_strategies(
     schedule: list[list[ProcessSpec]],
     total_size: int = TOTAL_MEMORY,
-    strategies: tuple[str, ...] | list[str] = ("first", "best", "worst"),
+    strategies: tuple[str, ...] | list[str] | None = None,
     policy: DefragPolicy | None = None,
 ) -> list[RunResult]:
     """Replay the SAME process arrival schedule under each strategy."""
+    if strategies is None:
+        strategies = tuple(ALLOCATORS.keys())
     return [run_workload(s, schedule, total_size, policy) for s in strategies]
 
 

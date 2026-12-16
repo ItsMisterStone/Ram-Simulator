@@ -1,6 +1,13 @@
 import pytest
 
-from ramsim.core.allocators import BestFit, FirstFit, WorstFit, create_allocator
+from ramsim.core.allocators import (
+    BestFit,
+    BuddyAllocator,
+    FirstFit,
+    NextFit,
+    WorstFit,
+    create_allocator,
+)
 from ramsim.core.defrag import compact
 from ramsim.core.memory import Memory
 from ramsim.core.simulator import Simulator
@@ -66,3 +73,54 @@ def test_simulator_tracks_counters_and_time():
     assert sim.failures == 1
     assert sim.success_rate == pytest.approx(50.0)
     assert sim.elapsed_ms >= 0.0
+    assert sim.avg_alloc_us >= 0.0
+
+
+def test_next_fit_advances_and_wraps():
+    sim = Simulator(NextFit(), 100)
+    b1 = sim.alloc("P1", 20)   # [0..20), cursor -> 20
+    b2 = sim.alloc("P2", 30)   # [20..50), cursor -> 50
+    assert (b1.start, b2.start) == (0, 20)
+
+    sim.free("P1")             # [Free:20 @ 0][P2:30 @ 20][Free:50 @ 50]
+    b3 = sim.alloc("P3", 15)   # NextFit resumes at 50 instead of taking [0..20)
+    assert b3.start == 50      # cursor -> 65
+
+    b4 = sim.alloc("P4", 30)   # Fits in [65..100), cursor -> 95
+    assert b4.start == 65
+    b5 = sim.alloc("P5", 15)   # [95..100) is only 5, so NextFit wraps to [0..20) -> 0!
+    assert b5.start == 0
+
+
+def test_buddy_system_split_coalesce_and_defrag():
+    sim = Simulator(BuddyAllocator(), 128)
+    b1 = sim.alloc("P1", 20)   # Rounds up to 32 @ 0
+    b2 = sim.alloc("P2", 20)   # Rounds up to 32 @ 32
+    b3 = sim.alloc("P3", 20)   # Rounds up to 32 @ 64
+    assert (b1.start, b1.size) == (0, 32)
+    assert (b2.start, b2.size) == (32, 32)
+    assert (b3.start, b3.size) == (64, 32)
+
+    # Freeing P1 (0..32) and P3 (64..96) leaves non-buddy free blocks unmerged with P2 in between,
+    # and freeing P1+P2 merges buddies 0+32 -> 64, while 64..96 and 96..128 are buddies!
+    sim.free("P1")             # [Free:32 @ 0][P2:32 @ 32][P3:32 @ 64][Free:32 @ 96]
+    assert sim.mem.snapshot() == [
+        (0, 32, None),
+        (32, 32, "P2"),
+        (64, 32, "P3"),
+        (96, 32, None),
+    ]
+
+    sim.free("P2")             # Merges 0..32 and 32..64 -> [Free:64 @ 0]
+    assert sim.mem.snapshot()[0] == (0, 64, None)
+
+    # Defragmenting keeps power-of-2 alignment
+    sim.alloc("P4", 10)        # 16 @ 0
+    res = sim.defrag()
+    assert res.frag_after == 0.0 or all(
+        b.size & (b.size - 1) == 0 and b.start % b.size == 0
+        for b in sim.mem.blocks
+    )
+    sim.free("P3")
+    sim.free("P4")
+    assert sim.mem.snapshot() == [(0, 128, None)]

@@ -75,16 +75,15 @@ def test_compare_strategies_and_defrag_policies():
         schedule, total_size=512, policy=DefragPolicy("on_fail")
     )
 
-    assert len(res_off) == 3
+    assert len(res_off) == 5
     assert all(r.defrags == 0 for r in res_off)
     assert all(r.defrags > 0 for r in res_every)
     assert all(r.completed + r.active + r.failures == r.requests for r in res_off)
     assert all(r.completed + r.active + r.failures == r.requests for r in res_rec)
 
     table = format_table(res_off)
-    assert "First Fit" in table
-    assert "Best Fit" in table
-    assert "Worst Fit" in table
+    for name in ("First Fit", "Best Fit", "Worst Fit", "Next Fit", "Buddy System"):
+        assert name in table
 
     summary = summarize_comparison(res_every)
     assert len(summary) >= 4
@@ -105,3 +104,12 @@ def test_view_model_helpers():
     runner.step_tick(1, [ProcessSpec(1, "P1", 60, 4)])
     f_rows = failed_rows(runner.failed_processes)
     assert f_rows == [(1, "P1", 60, "4 ticks", "Insufficient total RAM")]
+
+
+def test_workload_min_max_size_range():
+    schedule = generate_process_workload(
+        seed=42, num_ticks=100, min_size=25, max_size=50, arrival_prob=1.0
+    )
+    sizes = [spec.size for tick in schedule for spec in tick]
+    assert len(sizes) == 100
+    assert all(25 <= s <= 50 for s in sizes)

@@ -33,6 +33,7 @@ class Simulator:
     def reset(self) -> None:
         self.mem = Memory(self.total_size)
         self.allocator.reset()
+        self.allocator.init_memory(self.mem)
         self.log: list[LogEntry] = []
         self.requests = 0
         self.failures = 0
@@ -66,14 +67,14 @@ class Simulator:
     def free(self, pid: str) -> None:
         """Terminate a process. Raises KeyError if it isn't running."""
         t0 = time.perf_counter_ns()
-        start, size = self.mem.free(pid)
+        start, size = self.allocator.free(self.mem, pid)
         self.elapsed_ns += time.perf_counter_ns() - t0
         self.log.append(LogEntry("FREE", pid, size, start))
 
     def defrag(self) -> DefragResult:
         """Compact memory. Logged as DEFRAG with the number of units moved."""
         t0 = time.perf_counter_ns()
-        result = compact(self.mem)
+        result = self.allocator.defrag(self.mem)
         self.elapsed_ns += time.perf_counter_ns() - t0
         self.defrag_count += 1
         self.units_moved += result.units_moved

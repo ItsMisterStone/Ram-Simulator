@@ -19,12 +19,15 @@ def generate_process_workload(
     arrival_prob: float = 0.65,
     min_lifetime: int = 5,
     max_lifetime: int = 25,
+    min_size: int = 1,
 ) -> list[list[ProcessSpec]]:
-    """Generate per-tick process arrivals with deterministic lifetimes.
+    """Generate per-tick process arrivals with deterministic sizes and lifetimes.
 
     Returns a list of length `num_ticks`, where each element is the list of
     `ProcessSpec` arrivals at that tick (0 or 1 arrival per tick).
     """
+    if min_size <= 0 or max_size < min_size:
+        raise ValueError("Invalid size range")
     if min_lifetime <= 0 or max_lifetime < min_lifetime:
         raise ValueError("Invalid lifetime range")
 
@@ -35,7 +38,7 @@ def generate_process_workload(
         if rng.random() < arrival_prob:
             pid = f"P{next_id}"
             next_id += 1
-            size = rng.randint(1, max_size)
+            size = rng.randint(min_size, max_size)
             lifetime = rng.randint(min_lifetime, max_lifetime)
             schedule.append([ProcessSpec(tick, pid, size, lifetime)])
         else:
