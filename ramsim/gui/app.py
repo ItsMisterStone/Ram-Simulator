@@ -172,7 +172,7 @@ class MemoryMonitor(ttk.Frame):
                 self._canvas_window, width=e.width
             ),
         )
-        self._scroll_canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._scroll_canvas.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
 
         # Top: Configuration & Run Controls
         top = ttk.Frame(self.content)
@@ -223,6 +223,11 @@ class MemoryMonitor(ttk.Frame):
         return proposed.isdigit() and len(proposed) <= 3 and int(proposed) <= 100
 
     def _on_mousewheel(self, event):
+        if not self.winfo_ismapped():
+            return
+        # Only scroll this window when the event originated inside it
+        if event.widget.winfo_toplevel() is not self.winfo_toplevel():
+            return
         # Only inner inspector widgets with their own scrollbars intercept mousewheel
         widget = event.widget
         if widget in (
@@ -933,12 +938,60 @@ class MemoryMonitor(ttk.Frame):
         self.pause_btn.configure(state="normal" if running else "disabled")
 
 
+class AppShell(ttk.Frame):
+    """Single-window container that switches between Comparison Simulator and Hierarchical Lab."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        from ramsim.gui.hierarchical_app import HierarchicalLabFrame
+
+        self._active_page = "compare"
+
+        nav = ttk.Frame(self, padding=(10, 6, 10, 0))
+        nav.pack(fill="x")
+
+        self.page_title_var = tk.StringVar(value="Algorithm Comparison Simulator")
+        ttk.Label(
+            nav, textvariable=self.page_title_var, font=("TkDefaultFont", 10, "bold")
+        ).pack(side="left")
+
+        self.switch_btn = ttk.Button(
+            nav,
+            text="Switch to Hierarchical Lab (4 GB)",
+            command=self.toggle_page,
+        )
+        self.switch_btn.pack(side="right")
+
+        ttk.Separator(self, orient="horizontal").pack(fill="x", pady=(6, 0))
+
+        self.container = ttk.Frame(self)
+        self.container.pack(fill="both", expand=True)
+
+        self.compare_page = MemoryMonitor(self.container)
+        self.lab_page = HierarchicalLabFrame(self.container)
+        self.compare_page.pack(fill="both", expand=True)
+
+    def toggle_page(self):
+        if self._active_page == "compare":
+            self.compare_page.pack_forget()
+            self.lab_page.pack(fill="both", expand=True)
+            self._active_page = "lab"
+            self.page_title_var.set("Hierarchical Hybrid Lab (4 GB Scale)")
+            self.switch_btn.configure(text="← Back to Comparison Simulator")
+        else:
+            self.lab_page.pack_forget()
+            self.compare_page.pack(fill="both", expand=True)
+            self._active_page = "compare"
+            self.page_title_var.set("Algorithm Comparison Simulator")
+            self.switch_btn.configure(text="Switch to Hierarchical Lab (4 GB)")
+
+
 def main():
     root = tk.Tk()
     root.title("RAM Allocation & Process Lifecycle Simulator")
-    root.geometry("1080x860")
-    root.minsize(920, 720)
-    MemoryMonitor(root).pack(fill="both", expand=True)
+    root.geometry("1120x860")
+    root.minsize(960, 720)
+    AppShell(root).pack(fill="both", expand=True)
     root.mainloop()
 
 
